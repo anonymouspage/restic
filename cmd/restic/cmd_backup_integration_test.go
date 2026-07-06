@@ -142,6 +142,96 @@ func TestBackupWithRelativePath(t *testing.T) {
 	rtest.Assert(t, latestSn.Parent != nil && latestSn.Parent.Equal(firstSnapshotID), "second snapshot selected unexpected parent %v instead of %v", latestSn.Parent, firstSnapshotID)
 }
 
+func TestStripPrefix(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	// A fake "mount point" holding two top-level dirs and an internal symlink.
+	mnt := filepath.Join(env.testdata, "mnt")
+	rtest.OK(t, os.MkdirAll(filepath.Join(mnt, "etc"), 0755))
+	rtest.OK(t, os.MkdirAll(filepath.Join(mnt, "home", "user"), 0755))
+	rtest.OK(t, os.WriteFile(filepath.Join(mnt, "etc", "conf"), []byte("cfg"), 0644))
+	rtest.OK(t, os.WriteFile(filepath.Join(mnt, "home", "user", "data.txt"), []byte("data"), 0644))
+	rtest.OK(t, os.Symlink("conf", filepath.Join(mnt, "etc", "conf.link")))
+
+	testRunInit(t, env.gopts)
+
+	opts := BackupOptions{StripPrefix: mnt}
+	targets := []string{filepath.Join(mnt, "etc"), filepath.Join(mnt, "home")}
+
+	// first backup
+	testRunBackup(t, "", targets, opts, env.gopts)
+	firstID := testListSnapshots(t, env.gopts, 1)[0]
+
+	// the snapshot records the mount prefix stripped away
+	sn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, sn != nil, "missing snapshot")
+	rtest.Equals(t, []string{"/etc", "/home"}, sn.Paths)
+
+	// the tree contains the stripped paths, and the mount prefix leaks nowhere
+	var haveConf, haveData bool
+	for _, p := range testRunLs(t, env.gopts, firstID.String()) {
+		switch p {
+		case "/etc/conf":
+			haveConf = true
+		case "/home/user/data.txt":
+			haveData = true
+		}
+		rtest.Assert(t, !strings.Contains(p, mnt), "backup root leaked into path %q", p)
+	}
+	rtest.Assert(t, haveConf && haveData, "stripped tree missing expected entries")
+
+	// a second backup finds the first as parent despite the mount prefix
+	testRunBackup(t, "", targets, opts, env.gopts)
+	latestSn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, latestSn != nil && latestSn.Parent != nil && latestSn.Parent.Equal(firstID),
+		"second backup did not select the first as parent")
+
+	// restore lands at the stripped paths, with content and symlink intact
+	restoreDir := filepath.Join(env.base, "restore")
+	testRunRestore(t, env.gopts, restoreDir, firstID.String())
+	buf, err := os.ReadFile(filepath.Join(restoreDir, "etc", "conf"))
+	rtest.OK(t, err)
+	rtest.Equals(t, "cfg", string(buf))
+	target, err := os.Readlink(filepath.Join(restoreDir, "etc", "conf.link"))
+	rtest.OK(t, err)
+	rtest.Equals(t, "conf", target)
+
+	testRunCheck(t, env.gopts)
+}
+
+func TestStripPrefixRejectsOutsideTarget(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	mnt := filepath.Join(env.testdata, "mnt")
+	rtest.OK(t, os.MkdirAll(mnt, 0755))
+	rtest.OK(t, os.MkdirAll(filepath.Join(env.testdata, "other"), 0755))
+	testRunInit(t, env.gopts)
+
+	opts := BackupOptions{StripPrefix: mnt}
+	err := testRunBackupAssumeFailure(t, "", []string{filepath.Join(env.testdata, "other")}, opts, env.gopts)
+	rtest.Assert(t, err != nil, "expected failure for target outside --strip-prefix")
+}
+
+func TestStripPrefixRelativeTarget(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	mnt := filepath.Join(env.testdata, "mnt")
+	rtest.OK(t, os.MkdirAll(filepath.Join(mnt, "etc"), 0755))
+	rtest.OK(t, os.WriteFile(filepath.Join(mnt, "etc", "conf"), []byte("cfg"), 0644))
+
+	testRunInit(t, env.gopts)
+
+	// A relative target ("." from inside the root) with an absolute
+	// --strip-prefix must resolve to "/".
+	testRunBackup(t, mnt, []string{"."}, BackupOptions{StripPrefix: mnt}, env.gopts)
+	sn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, sn != nil, "missing snapshot")
+	rtest.Equals(t, []string{"/"}, sn.Paths)
+}
+
 type vssDeleteOriginalFS struct {
 	fs.FS
 	testdata   string

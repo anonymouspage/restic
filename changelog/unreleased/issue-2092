@@ -1,0 +1,12 @@
+Enhancement: add `backup --strip-prefix` to strip a leading path prefix
+
+`restic backup` now accepts a `--strip-prefix directory` option. All backup
+targets must be below that directory, and the directory is stripped from the
+paths recorded in the snapshot. For example, backing up an LVM snapshot mounted
+at `/mnt/backup-snapshot` with `--strip-prefix /mnt/backup-snapshot` stores the
+files as `/etc`, `/home`, ... instead of `/mnt/backup-snapshot/etc`, so the
+recorded paths stay stable even when the mount point changes between runs. This
+keeps parent-snapshot selection and `forget` grouping working across backups and
+avoids a useless prefix on restore.
+
+https://github.com/restic/restic/issues/2092

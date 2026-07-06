@@ -319,6 +319,34 @@ Note that the snapshot metadata will always contain the absolute path.
     will not be able to detect unmodified files. This is because the change detection depends
     on the file path inside the snapshot.
 
+Stripping a leading path prefix
+*******************************
+
+Sometimes the location a backup is *read* from is not the path you want *recorded* in the
+snapshot. A common case is an atomic snapshot (for example an LVM or ZFS snapshot) mounted at
+a temporary directory such as ``/mnt/backup-snapshot``: without help, the files would be
+stored as ``/mnt/backup-snapshot/etc``, ``/mnt/backup-snapshot/home`` and so on.
+
+The ``--strip-prefix`` option strips a leading directory from the recorded paths. All backup
+targets must be located below it. For example:
+
+.. code-block:: console
+
+    $ restic -r /srv/restic-repo backup --strip-prefix /mnt/backup-snapshot \
+        /mnt/backup-snapshot/etc /mnt/backup-snapshot/home
+    [...]
+    snapshot 3e4f8a21 saved
+
+    $ restic -r /srv/restic-repo ls latest
+    snapshot 3e4f8a21 of [/etc /home] at [...]
+    /etc
+    /home
+    [...]
+
+.. note:: Symlinks are stored exactly as they are on disk. If a symlink points to an absolute
+    path inside the stripped prefix, it keeps that original target and is not rewritten to the
+    stripped path.
+
 Dry runs
 ********
 
