@@ -319,16 +319,18 @@ Note that the snapshot metadata will always contain the absolute path.
     will not be able to detect unmodified files. This is because the change detection depends
     on the file path inside the snapshot.
 
-Stripping a leading path prefix
-*******************************
+Rewriting the recorded path prefix
+**********************************
 
 Sometimes the location a backup is *read* from is not the path you want *recorded* in the
-snapshot. A common case is an atomic snapshot (for example an LVM or ZFS snapshot) mounted at
-a temporary directory such as ``/mnt/backup-snapshot``: without help, the files would be
-stored as ``/mnt/backup-snapshot/etc``, ``/mnt/backup-snapshot/home`` and so on.
+snapshot. Two options rewrite the leading prefix of the recorded paths without changing where
+files are read from disk. They can be used separately or together.
 
-The ``--strip-prefix`` option strips a leading directory from the recorded paths. All backup
-targets must be located below it. For example:
+``--strip-prefix directory`` removes a leading directory from the recorded paths. All backup
+targets must be located below it. A common case is an atomic snapshot (for example an LVM or
+ZFS snapshot) mounted at a temporary directory such as ``/mnt/backup-snapshot``: without help,
+the files would be stored as ``/mnt/backup-snapshot/etc``, ``/mnt/backup-snapshot/home`` and so
+on.
 
 .. code-block:: console
 
@@ -343,9 +345,25 @@ targets must be located below it. For example:
     /home
     [...]
 
+``--add-prefix directory`` prepends a leading directory to the recorded paths. On its own it
+adds the prefix to the full path of each target. Combined with ``--strip-prefix`` it rewrites
+one prefix into another, which is useful when importing data into restic from another tool or
+location — for example staging files at ``/tmp/restore`` but recording them under their live
+location ``/Volumes/data``:
+
+.. code-block:: console
+
+    $ restic -r /srv/restic-repo backup \
+        --strip-prefix /tmp/restore --add-prefix /Volumes/data /tmp/restore
+    [...]
+
+    $ restic -r /srv/restic-repo ls latest
+    snapshot 9a1b2c3d of [/Volumes/data] at [...]
+    /Volumes/data
+    [...]
+
 .. note:: Symlinks are stored exactly as they are on disk. If a symlink points to an absolute
-    path inside the stripped prefix, it keeps that original target and is not rewritten to the
-    stripped path.
+    path inside the rewritten prefix, it keeps that original target and is not rewritten.
 
 Dry runs
 ********

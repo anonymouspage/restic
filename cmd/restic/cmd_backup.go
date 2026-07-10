@@ -88,6 +88,7 @@ type BackupOptions struct {
 	FilesFromRaw      []string
 	TimeStamp         string
 	StripPrefix       string
+	AddPrefix         string
 	WithAtime         bool
 	IgnoreInode       bool
 	IgnoreCtime       bool
@@ -129,6 +130,7 @@ func (opts *BackupOptions) AddFlags(f *pflag.FlagSet) {
 	f.StringArrayVar(&opts.FilesFromRaw, "files-from-raw", nil, "read the files to backup from `file` (can be combined with file args; can be specified multiple times)")
 	f.StringVar(&opts.TimeStamp, "time", "", "`time` of the backup (ex. '2012-11-01 22:08:41') (default: now)")
 	f.StringVar(&opts.StripPrefix, "strip-prefix", "", "strip this leading `directory` from the paths recorded in the snapshot (targets must be below it)")
+	f.StringVar(&opts.AddPrefix, "add-prefix", "", "prepend this leading `directory` to the paths recorded in the snapshot (combine with --strip-prefix to rewrite one prefix into another)")
 	f.BoolVar(&opts.WithAtime, "with-atime", false, "store the atime for all files and directories")
 	f.BoolVar(&opts.IgnoreInode, "ignore-inode", false, "ignore inode number and ctime changes when checking for modified files (default: $RESTIC_IGNORE_INODE or false)")
 	f.BoolVar(&opts.IgnoreCtime, "ignore-ctime", false, "ignore ctime changes when checking for modified files (default: $RESTIC_IGNORE_CTIME or false)")
@@ -528,31 +530,45 @@ func runBackup(ctx context.Context, opts BackupOptions, gopts global.Options, te
 		}
 	}
 
-	// --strip-prefix removes some fixed prefix from the targets. Strip it
-	// from the targets here, before parent selection and snapshot creation,
-	// so both use the stripped paths; the filesystem is remapped further
-	// below when this is set.
-	stripPrefix := ""
-	if opts.StripPrefix != "" {
+	// --strip-prefix and --add-prefix rewrite the leading path prefix of every
+	// target: the part below --strip-prefix (the "from" prefix, on disk) is
+	// re-rooted under --add-prefix (the "to" prefix, as recorded). Rewrite the
+	// targets here, before parent selection and snapshot creation, so both use
+	// the recorded paths; the filesystem is remapped to read from the on-disk
+	// location further below. Either flag may be used alone; an unset prefix
+	// defaults to the filesystem root ("no prefix").
+	fromPrefix, toPrefix := "", ""
+	if opts.StripPrefix != "" || opts.AddPrefix != "" {
 		if opts.Stdin || opts.StdinCommand {
-			return errors.Fatal("--strip-prefix cannot be used with --stdin/--stdin-from-command")
+			return errors.Fatal("--strip-prefix/--add-prefix cannot be used with --stdin/--stdin-from-command")
 		}
-		// Resolve the prefix and every target to an absolute path (targets may be
-		// relative, e.g. "."), then record each target relative to the prefix.
-		stripPrefix, err = filepath.Abs(opts.StripPrefix)
-		if err != nil {
-			return errors.Fatalf("invalid --strip-prefix %q: %v", opts.StripPrefix, err)
+		sep := string(filepath.Separator)
+		fromPrefix, toPrefix = sep, sep
+		if opts.StripPrefix != "" {
+			fromPrefix, err = filepath.Abs(opts.StripPrefix)
+			if err != nil {
+				return errors.Fatalf("invalid --strip-prefix %q: %v", opts.StripPrefix, err)
+			}
 		}
+		if opts.AddPrefix != "" {
+			toPrefix, err = filepath.Abs(opts.AddPrefix)
+			if err != nil {
+				return errors.Fatalf("invalid --add-prefix %q: %v", opts.AddPrefix, err)
+			}
+		}
+		// Resolve every target to an absolute path (targets may be relative,
+		// e.g. "."), then record each target relative to fromPrefix, re-rooted
+		// under toPrefix.
 		for i, t := range targets {
 			abs, err := filepath.Abs(t)
 			if err != nil {
 				return errors.Fatalf("invalid target %q: %v", t, err)
 			}
-			rel, err := filepath.Rel(stripPrefix, abs)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return errors.Fatalf("target %q is not below --strip-prefix %q", t, stripPrefix)
+			rel, err := filepath.Rel(fromPrefix, abs)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+				return errors.Fatalf("target %q is not below --strip-prefix %q", t, fromPrefix)
 			}
-			targets[i] = filepath.Join(string(filepath.Separator), rel)
+			targets[i] = filepath.Join(toPrefix, rel)
 		}
 	}
 
@@ -657,8 +673,8 @@ func runBackup(ctx context.Context, opts BackupOptions, gopts global.Options, te
 	}
 
 	// This must wrap whatever targetFS ended up being (local, VSS, test hook).
-	if stripPrefix != "" {
-		targetFS = fs.NewPrefixStrip(targetFS, stripPrefix)
+	if fromPrefix != "" {
+		targetFS = fs.NewPrefixRewrite(targetFS, fromPrefix, toPrefix)
 	}
 
 	// rejectFuncs collect functions that can reject items from the backup based on path and file info

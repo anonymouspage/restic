@@ -1,12 +1,21 @@
-Enhancement: add `backup --strip-prefix` to strip a leading path prefix
+Enhancement: add `backup --strip-prefix` and `--add-prefix` to rewrite recorded paths
 
-`restic backup` now accepts a `--strip-prefix directory` option. All backup
-targets must be below that directory, and the directory is stripped from the
-paths recorded in the snapshot. For example, backing up an LVM snapshot mounted
-at `/mnt/backup-snapshot` with `--strip-prefix /mnt/backup-snapshot` stores the
-files as `/etc`, `/home`, ... instead of `/mnt/backup-snapshot/etc`, so the
-recorded paths stay stable even when the mount point changes between runs. This
-keeps parent-snapshot selection and `forget` grouping working across backups and
-avoids a useless prefix on restore.
+`restic backup` now accepts `--strip-prefix directory` and `--add-prefix
+directory` options that rewrite the leading path prefix recorded in the
+snapshot, without changing where files are read from disk.
+
+`--strip-prefix` removes a leading directory: all backup targets must be below
+it, and it is stripped from the recorded paths. For example, backing up an LVM
+snapshot mounted at `/mnt/backup-snapshot` with `--strip-prefix
+/mnt/backup-snapshot` stores the files as `/etc`, `/home`, ... so the recorded
+paths stay stable even when the mount point changes between runs.
+
+`--add-prefix` prepends a leading directory. Combined, the two rewrite one
+prefix into another: reading from `/tmp/restore` with `--strip-prefix
+/tmp/restore --add-prefix /Volumes/data` records the files under `/Volumes/data`,
+which is useful when importing data into restic from a different tool or location.
+
+Keeping the recorded paths stable this way lets parent-snapshot selection and
+`forget` grouping keep working across backups.
 
 https://github.com/restic/restic/issues/2092

@@ -232,6 +232,80 @@ func TestStripPrefixRelativeTarget(t *testing.T) {
 	rtest.Equals(t, []string{"/"}, sn.Paths)
 }
 
+func TestAddPrefixRewrite(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	// Emulate a duplicacy import: read from a scratch dir, record the live path.
+	// The read location is given a deliberately world-accessible mode to prove
+	// the synthetic parent dirs do not inherit it.
+	src := filepath.Join(env.testdata, "restore")
+	rtest.OK(t, os.MkdirAll(filepath.Join(src, "docs"), 0755))
+	rtest.OK(t, os.WriteFile(filepath.Join(src, "docs", "a.txt"), []byte("a"), 0644))
+	rtest.OK(t, os.Chmod(src, 0777))
+
+	testRunInit(t, env.gopts)
+
+	opts := BackupOptions{StripPrefix: src, AddPrefix: "/Volumes/data"}
+	targets := []string{src}
+
+	testRunBackup(t, "", targets, opts, env.gopts)
+	firstID := testListSnapshots(t, env.gopts, 1)[0]
+
+	// the snapshot records the rewritten prefix
+	sn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, sn != nil, "missing snapshot")
+	rtest.Equals(t, []string{"/Volumes/data"}, sn.Paths)
+
+	// the tree contains the rewritten paths, and the source root leaks nowhere
+	var haveA bool
+	for _, p := range testRunLs(t, env.gopts, firstID.String()) {
+		if p == "/Volumes/data/docs/a.txt" {
+			haveA = true
+		}
+		rtest.Assert(t, !strings.Contains(p, src), "source root leaked into path %q", p)
+	}
+	rtest.Assert(t, haveA, "rewritten tree missing expected entry")
+
+	// a second backup finds the first as parent despite the rewrite
+	testRunBackup(t, "", targets, opts, env.gopts)
+	latestSn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, latestSn != nil && latestSn.Parent != nil && latestSn.Parent.Equal(firstID),
+		"second backup did not select the first as parent")
+
+	// restore and confirm the synthetic parent "/Volumes" got a fixed owner-only
+	// 0700 mode rather than inheriting the 0777 of the read location, while the
+	// mapped target "/Volumes/data" keeps the source's 0777.
+	restoreDir := filepath.Join(env.base, "restore-out")
+	testRunRestore(t, env.gopts, restoreDir, firstID.String())
+	volInfo, err := os.Stat(filepath.Join(restoreDir, "Volumes"))
+	rtest.OK(t, err)
+	rtest.Equals(t, os.FileMode(0700), volInfo.Mode().Perm())
+	dataInfo, err := os.Stat(filepath.Join(restoreDir, "Volumes", "data"))
+	rtest.OK(t, err)
+	rtest.Equals(t, os.FileMode(0777), dataInfo.Mode().Perm())
+
+	testRunCheck(t, env.gopts)
+}
+
+func TestAddPrefixOnly(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	sub := filepath.Join(env.testdata, "sub")
+	rtest.OK(t, os.MkdirAll(sub, 0755))
+	rtest.OK(t, os.WriteFile(filepath.Join(sub, "f"), []byte("x"), 0644))
+
+	testRunInit(t, env.gopts)
+
+	// --add-prefix alone prepends to the full absolute target path.
+	testRunBackup(t, "", []string{sub}, BackupOptions{AddPrefix: "/prefix"}, env.gopts)
+	sn, _ := testRunSnapshots(t, env.gopts)
+	rtest.Assert(t, sn != nil && len(sn.Paths) == 1, "missing snapshot")
+	rtest.Assert(t, strings.HasPrefix(sn.Paths[0], "/prefix/"),
+		"add-prefix not prepended: %q", sn.Paths[0])
+}
+
 type vssDeleteOriginalFS struct {
 	fs.FS
 	testdata   string
